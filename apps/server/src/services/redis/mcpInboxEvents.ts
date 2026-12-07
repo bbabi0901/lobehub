@@ -31,6 +31,8 @@ export interface InboxSubscription extends InboxDeliveryStatus {
   url: string;
   /** The owner of the agent, on whose behalf the client subscribed. */
   userId: string;
+  /** The agent's workspace when it was subscribed. */
+  workspaceId?: string;
 }
 
 const ttlSeconds = (expiresAt: number) => Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
@@ -55,22 +57,58 @@ const parse = (raw: string | null): InboxSubscription | undefined => {
  * its subscriptions so a queued run finds them in one read. Without Redis there are none:
  * `isAvailable` answers false, reads answer empty and writes throw.
  */
+const subscriptionKey = RedisKeys.integrations.mcpInboxSubscription;
+const statusKey = RedisKeys.integrations.mcpInboxStatus;
+
+const STATUS_FIELDS = ['failedSince', 'lastDeliveryAt', 'lastError'] as const;
+
+/** A delivery-status hash back to its fields; each field holds its JSON value. */
+const parseStatus = (raw: Record<string, string> | null | undefined): InboxDeliveryStatus => {
+  const status: Record<string, unknown> = {};
+  for (const field of STATUS_FIELDS) {
+    if (raw?.[field] === undefined) continue;
+    try {
+      status[field] = JSON.parse(raw[field]);
+    } catch {
+      // A field that does not parse reads as absent.
+    }
+  }
+  return status as InboxDeliveryStatus;
+};
+
+/**
+ * Webhook subscriptions MCP clients hold on a hosted agent's inbox (`/mcp`, MCP Events).
+ *
+ * A subscription is a lease the client refreshes before `refreshBefore`, so it is stored with
+ * that lease as its TTL: an unrefreshed one disappears on its own. Each agent keeps an index of
+ * its subscriptions so a queued run finds them in one read.
+ *
+ * Delivery status lives in a hash of its own, written field by field: a delivery finishing while
+ * the client refreshes can never write an old secret or lease back over the refresh, and a
+ * refresh never erases the status. Without Redis there are no subscriptions: `isAvailable`
+ * answers false, reads answer empty and writes throw.
+ */
 export const mcpInboxEvents = {
   async isAvailable() {
     return !!(await getClient());
   },
 
-  async save(subscription: InboxSubscription) {
+  /** Create or refresh a subscription: its secret and lease. Its delivery status is kept. */
+  async save(subscription: Omit<InboxSubscription, keyof InboxDeliveryStatus>) {
     const redis = await getClient();
     if (!redis) throw new Error('MCP inbox subscriptions need Redis');
     const ttl = ttlSeconds(subscription.expiresAt);
-    const indexKey = RedisKeys.integrations.mcpInboxAgent(subscription.agentId);
+    const { agentId, createdAt, expiresAt, id, name, secret, url, userId, workspaceId } =
+      subscription;
+    const indexKey = RedisKeys.integrations.mcpInboxAgent(agentId);
     await redis.set(
-      RedisKeys.integrations.mcpInboxSubscription(subscription.id),
-      JSON.stringify(subscription),
+      subscriptionKey(id),
+      JSON.stringify({ agentId, createdAt, expiresAt, id, name, secret, url, userId, workspaceId }),
       { ex: ttl },
     );
-    await redis.hset(indexKey, subscription.id, String(subscription.expiresAt));
+    // The status lives exactly as long as its subscription (a no-op while it has none).
+    await redis.expire(statusKey(id), ttl);
+    await redis.hset(indexKey, id, String(expiresAt));
     // The index lives as long as its longest lease; each save extends it to at least this one.
     if ((await redis.ttl(indexKey)) < ttl) await redis.expire(indexKey, ttl);
   },
@@ -78,17 +116,19 @@ export const mcpInboxEvents = {
   async get(id: string): Promise<InboxSubscription | undefined> {
     const redis = await getClient();
     if (!redis) return;
-    return parse(await redis.get(RedisKeys.integrations.mcpInboxSubscription(id)));
+    const subscription = parse(await redis.get(subscriptionKey(id)));
+    if (!subscription) return;
+    return { ...subscription, ...parseStatus(await redis.hgetall(statusKey(id))) };
   },
 
   async remove(subscription: { agentId: string; id: string }) {
     const redis = await getClient();
     if (!redis) return;
-    await redis.del(RedisKeys.integrations.mcpInboxSubscription(subscription.id));
+    await redis.del(subscriptionKey(subscription.id), statusKey(subscription.id));
     await redis.hdel(RedisKeys.integrations.mcpInboxAgent(subscription.agentId), subscription.id);
   },
 
-  /** The agent's live subscriptions; expired index entries are pruned on the way. */
+  /** The agent's live subscriptions, with their status; expired index entries are pruned. */
   async listForAgent(agentId: string): Promise<InboxSubscription[]> {
     const redis = await getClient();
     if (!redis) return [];
@@ -97,7 +137,7 @@ export const mcpInboxEvents = {
     if (ids.length === 0) return [];
 
     const now = Date.now();
-    const raws = await redis.mget(...ids.map(RedisKeys.integrations.mcpInboxSubscription));
+    const raws = await redis.mget(...ids.map(subscriptionKey));
     const live: InboxSubscription[] = [];
     const stale: string[] = [];
     ids.forEach((id, i) => {
@@ -106,19 +146,31 @@ export const mcpInboxEvents = {
       else stale.push(id);
     });
     if (stale.length > 0) await redis.hdel(indexKey, ...stale);
-    return live;
+    return Promise.all(
+      live.map(async (subscription) => ({
+        ...subscription,
+        ...parseStatus(await redis.hgetall(statusKey(subscription.id))),
+      })),
+    );
   },
 
-  /** Record a delivery outcome on a subscription that still exists, keeping its lease. */
+  /**
+   * Record a delivery outcome on a subscription that still exists, field by field: `undefined`
+   * clears a field. The subscription itself (secret, lease) is never rewritten here.
+   */
   async updateStatus(id: string, status: InboxDeliveryStatus) {
     const redis = await getClient();
     if (!redis) return;
-    const key = RedisKeys.integrations.mcpInboxSubscription(id);
-    const subscription = parse(await redis.get(key));
-    if (!subscription) return;
-    await redis.set(key, JSON.stringify({ ...subscription, ...status }), {
-      ex: ttlSeconds(subscription.expiresAt),
-    });
+    const ttl = await redis.ttl(subscriptionKey(id));
+    if (ttl <= 0) return;
+    const key = statusKey(id);
+    for (const field of STATUS_FIELDS) {
+      if (!(field in status)) continue;
+      const value = status[field];
+      if (value === undefined) await redis.hdel(key, field);
+      else await redis.hset(key, field, JSON.stringify(value));
+    }
+    await redis.expire(key, ttl);
   },
 
   async isVerified(userId: string, url: string) {

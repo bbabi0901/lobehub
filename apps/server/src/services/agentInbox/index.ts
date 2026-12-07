@@ -82,8 +82,10 @@ export class AgentInboxService {
   /**
    * The key still speaks for its agent only while the key's owner keeps it, in the key's scope,
    * as a hosted External Agent: moving, deleting or reconnecting the agent mutes old keys.
+   * Every inbox call checks it; a caller that acts on the inbox elsewhere (MCP Events) checks it
+   * first.
    */
-  private assertAgent = async () => {
+  assertAgent = async () => {
     const [agent] = await this.db
       .select({
         agencyConfig: agents.agencyConfig,

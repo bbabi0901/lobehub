@@ -377,6 +377,11 @@ export const RedisKeys = {
      */
     mcpInboxAgent: (agentId: string): string => `mcp_inbox_agent:v1:${agentId}`,
     /**
+     * Delivery status of one MCP Events subscription (a hash), as long as the subscription.
+     * Full key: integrations:mcp_inbox_status:v1:{subscriptionId}
+     */
+    mcpInboxStatus: (id: string): string => `mcp_inbox_status:v1:${id}`,
+    /**
      * One MCP Events webhook subscription on a hosted agent's inbox, for its lease.
      * Full key: integrations:mcp_inbox_subscription:v1:{subscriptionId}
      */

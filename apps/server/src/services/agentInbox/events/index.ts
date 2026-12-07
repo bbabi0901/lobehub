@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import debug from 'debug';
+import { eq } from 'drizzle-orm';
 import pMap from 'p-map';
 
+import { getServerDB } from '@/database/core/db-adaptor';
+import { agents } from '@/database/schemas';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { redisService } from '@/server/services/redis';
 import type {
@@ -11,6 +14,7 @@ import type {
 } from '@/server/services/redis/mcpInboxEvents';
 import { isPublicHttpsUrl } from '@/server/utils/publicHttpsUrl';
 
+import { isInboxAgent } from '../entry';
 import { deliverWebhook, parseWebhookSecret, verifyCallback } from './delivery';
 
 const log = debug('lobe-server:agent-inbox:events');
@@ -89,7 +93,33 @@ export class InboxEventsError extends Error {
 export interface InboxEventsPrincipal {
   agentId: string;
   userId: string;
+  /** The agent's workspace when it was subscribed; a move away mutes the subscription. */
+  workspaceId?: string;
 }
+
+/**
+ * The subscriptions that may still hear about the agent: made by its current owner, in its
+ * current workspace, while it is still a hosted agent. A moved, reassigned or reconnected agent
+ * mutes the old ones at once, as it mutes old inbox keys, rather than when their lease ends.
+ */
+const currentSubscriptions = async (agentId: string, subscriptions: InboxSubscription[]) => {
+  const db = await getServerDB();
+  const [agent] = await db
+    .select({
+      agencyConfig: agents.agencyConfig,
+      userId: agents.userId,
+      workspaceId: agents.workspaceId,
+    })
+    .from(agents)
+    .where(eq(agents.id, agentId))
+    .limit(1);
+  if (!agent || !isInboxAgent(agent)) return [];
+  return subscriptions.filter(
+    (subscription) =>
+      subscription.userId === agent.userId &&
+      (subscription.workspaceId ?? null) === (agent.workspaceId ?? null),
+  );
+};
 
 const publicStatus = (status: InboxDeliveryStatus) => ({
   active: true,
@@ -146,8 +176,7 @@ export const subscribeInboxEvent = async (
   // delivery history.
   const existing = await store.get(id);
   const gateKeeper = await KeyVaultsGateKeeper.initWithEnvKey();
-  const subscription: InboxSubscription = {
-    ...existing,
+  await store.save({
     agentId: principal.agentId,
     createdAt: existing?.createdAt ?? new Date().toISOString(),
     expiresAt,
@@ -156,12 +185,12 @@ export const subscribeInboxEvent = async (
     secret: await gateKeeper.encrypt(secret),
     url,
     userId: principal.userId,
-  };
-  await store.save(subscription);
+    workspaceId: principal.workspaceId,
+  });
 
   return {
     cursor: null,
-    deliveryStatus: publicStatus(subscription),
+    deliveryStatus: publicStatus(existing ?? {}),
     id,
     refreshBefore: new Date(expiresAt).toISOString(),
     resultType: 'complete' as const,
@@ -191,7 +220,9 @@ export const notifyInboxReady = async (params: {
   runId: string;
 }) => {
   try {
-    const subscriptions = await store.listForAgent(params.agentId);
+    const subscribed = await store.listForAgent(params.agentId);
+    if (subscribed.length === 0) return;
+    const subscriptions = await currentSubscriptions(params.agentId, subscribed);
     if (subscriptions.length === 0) return;
     const gateKeeper = await KeyVaultsGateKeeper.initWithEnvKey();
     const timestamp = new Date().toISOString();

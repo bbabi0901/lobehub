@@ -9,7 +9,14 @@ const redis = vi.hoisted(() => ({ client: null as any }));
 vi.mock('./client', () => ({ getRedisServiceClient: async () => redis.client }));
 
 const memoryClient = {
-  del: vi.fn(async (key: string) => (strings.delete(key) ? 1 : 0)),
+  del: vi.fn(async (...keys: string[]) => {
+    let removed = 0;
+    for (const key of keys) {
+      if (strings.delete(key)) removed += 1;
+      if (hashes.delete(key)) removed += 1;
+    }
+    return removed;
+  }),
   exists: vi.fn(async (key: string) => (strings.has(key) ? 1 : 0)),
   expire: vi.fn(async (key: string, seconds: number) => {
     ttls.set(key, seconds);
@@ -29,6 +36,7 @@ const memoryClient = {
   mget: vi.fn(async (...keys: string[]) => keys.map((key) => strings.get(key)?.value ?? null)),
   set: vi.fn(async (key: string, value: string, options?: { ex?: number }) => {
     strings.set(key, { ex: options?.ex, value });
+    if (options?.ex) ttls.set(key, options.ex);
     return 'OK';
   }),
   ttl: vi.fn(async (key: string) => ttls.get(key) ?? -2),
@@ -75,15 +83,53 @@ describe('redisService.mcpInboxEvents', () => {
     expect([...hashes.get('mcp_inbox_agent:v1:agt_dot')!.keys()]).toEqual(['sub_1']);
   });
 
-  it('records delivery status without touching the lease', async () => {
+  it('records delivery status beside the subscription, field by field', async () => {
+    await mcpInboxEvents.save(subscription());
+    await mcpInboxEvents.updateStatus('sub_1', { failedSince: 'then', lastError: 'timeout' });
+    await mcpInboxEvents.updateStatus('sub_1', {
+      failedSince: undefined,
+      lastDeliveryAt: 'now',
+      lastError: null,
+    });
+
+    expect(await mcpInboxEvents.get('sub_1')).toMatchObject({
+      lastDeliveryAt: 'now',
+      lastError: null,
+      secret: 'enc',
+    });
+    expect((await mcpInboxEvents.get('sub_1'))?.failedSince).toBeUndefined();
+    expect(memoryClient.expire).toHaveBeenCalledWith(
+      'mcp_inbox_status:v1:sub_1',
+      ttls.get('mcp_inbox_subscription:v1:sub_1'),
+    );
+
+    await mcpInboxEvents.updateStatus('sub_missing', { lastError: 'timeout' });
+    expect(hashes.has('mcp_inbox_status:v1:sub_missing')).toBe(false);
+  });
+
+  it('never writes an old secret or lease back over a refresh', async () => {
+    await mcpInboxEvents.save(subscription());
+    const refreshedUntil = Date.now() + 20 * 60 * 60 * 1000;
+    // A delivery that started before the refresh finishes after it.
+    await mcpInboxEvents.save(subscription({ expiresAt: refreshedUntil, secret: 'enc-new' }));
+    await mcpInboxEvents.updateStatus('sub_1', { lastDeliveryAt: 'now', lastError: null });
+
+    expect(await mcpInboxEvents.get('sub_1')).toMatchObject({
+      expiresAt: refreshedUntil,
+      lastDeliveryAt: 'now',
+      secret: 'enc-new',
+    });
+  });
+
+  it('keeps the delivery status when the client refreshes', async () => {
     await mcpInboxEvents.save(subscription());
     await mcpInboxEvents.updateStatus('sub_1', { lastDeliveryAt: 'now', lastError: null });
-    expect(await mcpInboxEvents.get('sub_1')).toMatchObject({
-      expiresAt: expect.any(Number),
+    await mcpInboxEvents.save(subscription({ secret: 'enc-new' }));
+
+    expect((await mcpInboxEvents.listForAgent('agt_dot'))[0]).toMatchObject({
       lastDeliveryAt: 'now',
+      secret: 'enc-new',
     });
-    await mcpInboxEvents.updateStatus('sub_missing', { lastError: 'timeout' });
-    expect(strings.has('mcp_inbox_subscription:v1:sub_missing')).toBe(false);
   });
 
   it('remembers a verified callback per owner and URL', async () => {
@@ -95,8 +141,10 @@ describe('redisService.mcpInboxEvents', () => {
 
   it('removes a subscription and its index entry', async () => {
     await mcpInboxEvents.save(subscription());
+    await mcpInboxEvents.updateStatus('sub_1', { lastError: 'timeout' });
     await mcpInboxEvents.remove({ agentId: 'agt_dot', id: 'sub_1' });
     expect(await mcpInboxEvents.get('sub_1')).toBeUndefined();
+    expect(hashes.has('mcp_inbox_status:v1:sub_1')).toBe(false);
     expect(await mcpInboxEvents.listForAgent('agt_dot')).toEqual([]);
   });
 

@@ -29,6 +29,20 @@ vi.mock('@/server/modules/KeyVaultsEncrypt', () => ({
     }),
   },
 }));
+/** The agent row delivery checks: still this owner's hosted agent, in the same scope. */
+const agentRow = vi.hoisted(() => ({
+  current: {
+    agencyConfig: { heterogeneousProvider: { delivery: 'inbox', type: 'external' } },
+    userId: 'user_1',
+    workspaceId: null as string | null,
+  },
+}));
+vi.mock('@/database/core/db-adaptor', () => ({
+  getServerDB: async () => ({
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [agentRow.current] }) }) }),
+  }),
+}));
+
 vi.mock('@/server/services/redis', () => ({
   redisService: {
     mcpInboxEvents: {
@@ -50,6 +64,7 @@ vi.mock('@/server/services/redis', () => ({
 }));
 
 const inbox = vi.hoisted(() => ({
+  assertAgent: vi.fn(),
   decline: vi.fn(),
   listRuns: vi.fn(),
   reply: vi.fn(),
@@ -67,12 +82,12 @@ vi.mock('./principal', async (importOriginal) => {
             'Forbidden',
             'This inbox key speaks for another agent',
           );
-        return { agentId: principal.inboxAgentId, service: inbox };
+        return { agentId: principal.inboxAgentId, service: inbox, workspaceId: undefined };
       }
       if (!agentId) throw new actual.McpPrincipalError('InvalidParams', 'agentId is required');
       if (agentId !== 'agt_dot')
         throw new actual.McpPrincipalError('NotFound', 'No hosted agent of yours has this id');
-      return { agentId, service: inbox };
+      return { agentId, service: inbox, workspaceId: undefined };
     },
   };
 });
@@ -164,6 +179,11 @@ describe('/mcp inbox server', () => {
     store.subs.clear();
     store.verified.clear();
     Object.values(inbox).forEach((fn) => fn.mockReset());
+    agentRow.current = {
+      agencyConfig: { heterogeneousProvider: { delivery: 'inbox', type: 'external' } },
+      userId: 'user_1',
+      workspaceId: null,
+    };
   });
   afterEach(async () => {
     await Promise.all(clients.splice(0).map((client) => client.disconnect()));
@@ -403,5 +423,45 @@ describe('/mcp inbox server', () => {
       { 'mcp-name': 'other.event' },
     );
     expect(mismatch.error?.code).toBe(-32_020);
+  });
+
+  it('refuses to subscribe with a key that no longer speaks for its agent', async () => {
+    const { AgentInboxError } = await import('@/server/services/agentInbox');
+    inbox.assertAgent.mockRejectedValue(
+      new AgentInboxError(403, 'This key no longer speaks for a hosted agent'),
+    );
+    const receiver = await startReceiver();
+    servers.push(receiver.server);
+    const client = await connect(inboxKey);
+
+    await expect(
+      client.subscribeEvent({
+        delivery: { mode: 'webhook', secret, url: receiver.url },
+        name: 'inbox.ready',
+      }),
+    ).rejects.toThrow(/Forbidden/);
+    expect(store.subs.size).toBe(0);
+    expect(receiver.received).toHaveLength(0);
+  });
+
+  it('stops waking a subscription once the agent changes hands or scope', async () => {
+    const receiver = await startReceiver();
+    servers.push(receiver.server);
+    const client = await connect(inboxKey);
+    await client.subscribeEvent({
+      delivery: { mode: 'webhook', secret, url: receiver.url },
+      name: 'inbox.ready',
+    });
+    const queued = { agentId: 'agt_dot', queuedAt: '2026-12-07T00:00:00.000Z', runId: 'op_1' };
+
+    agentRow.current = { ...agentRow.current, userId: 'user_2' };
+    await notifyInboxReady(queued);
+    agentRow.current = { ...agentRow.current, userId: 'user_1', workspaceId: 'ws_1' };
+    await notifyInboxReady(queued);
+    expect(receiver.received.filter((r) => r.body.name === 'inbox.ready')).toHaveLength(0);
+
+    agentRow.current = { ...agentRow.current, workspaceId: null };
+    await notifyInboxReady(queued);
+    expect(receiver.received.filter((r) => r.body.name === 'inbox.ready')).toHaveLength(1);
   });
 });

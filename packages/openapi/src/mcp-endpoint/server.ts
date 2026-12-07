@@ -32,6 +32,11 @@ const SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 const toProtocolError = (error: unknown): unknown => {
+  if (error instanceof AgentInboxError)
+    return new ProtocolError(
+      error.status === 403 ? ERROR_CODES.Forbidden : ERROR_CODES.NotFound,
+      `${error.status === 403 ? 'Forbidden' : 'NotFound'}: ${error.message}`,
+    );
   if (error instanceof InboxEventsError)
     return new ProtocolError(
       ERROR_CODES[error.name],
@@ -222,9 +227,14 @@ export const createInboxMcpServer = (principal: McpPrincipal) => {
     async (params, ctx) => {
       assertNameHeader((ctx as any).http?.req, params.name);
       try {
-        const { agentId } = await resolveInbox(principal, argumentAgentId(params.arguments));
+        const { agentId, service, workspaceId } = await resolveInbox(
+          principal,
+          argumentAgentId(params.arguments),
+        );
+        // The inbox tools check this on every call; a subscription must not outlive it either.
+        await service.assertAgent();
         return (await subscribeInboxEvent(
-          { agentId, userId: principal.userId },
+          { agentId, userId: principal.userId, workspaceId },
           { delivery: params.delivery, name: params.name, ttlMs: params.ttlMs },
         )) as any;
       } catch (error) {
@@ -239,9 +249,12 @@ export const createInboxMcpServer = (principal: McpPrincipal) => {
     async (params, ctx) => {
       assertNameHeader((ctx as any).http?.req, params.name);
       try {
-        const { agentId } = await resolveInbox(principal, argumentAgentId(params.arguments));
+        const { agentId, workspaceId } = await resolveInbox(
+          principal,
+          argumentAgentId(params.arguments),
+        );
         return (await unsubscribeInboxEvent(
-          { agentId, userId: principal.userId },
+          { agentId, userId: principal.userId, workspaceId },
           { delivery: params.delivery, name: params.name },
         )) as any;
       } catch (error) {

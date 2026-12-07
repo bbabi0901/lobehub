@@ -1,13 +1,16 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { HTTPException } from 'hono/http-exception';
 
 import { appEnv } from '@/envs/app';
 import { mcpBearerChallenge } from '@/libs/oidc-provider/discovery-metadata';
 
+import { errorInitFromException, renderApiError } from '../common/errors';
 import { userAuthMiddleware } from '../middleware/auth';
 import { WWW_AUTHENTICATE_HEADER } from '../middleware/auth-challenge';
 import { rateLimit } from '../middleware/rate-limit';
 import { REQUEST_ID_HEADER, requestIdMiddleware } from '../middleware/request-id';
+import { workspaceAuthMiddleware } from '../middleware/workspace';
 import { resolveMcpPrincipal } from './principal';
 import { inboxMcpHandler } from './server';
 
@@ -33,12 +36,22 @@ app.use(
       'Mcp-Name',
       'Mcp-Protocol-Version',
       'Mcp-Session-Id',
+      'X-Workspace-Id',
     ],
     exposeHeaders: [REQUEST_ID_HEADER, WWW_AUTHENTICATE_HEADER, 'Mcp-Session-Id'],
   }),
 );
 app.use('*', userAuthMiddleware);
+// The REST API's workspace rules: a workspace API key needs a current membership and a plan
+// that allows it, and an OIDC token may pick a workspace with `X-Workspace-Id`.
+app.use('*', workspaceAuthMiddleware);
 app.use('*', rateLimit());
+
+app.onError((error, c) => {
+  if (error instanceof HTTPException) return renderApiError(c, errorInitFromException(error));
+  console.error('[mcp] request failed', error);
+  return renderApiError(c, { message: 'Internal Server Error', status: 500 });
+});
 
 const unauthorized = () =>
   Response.json(
