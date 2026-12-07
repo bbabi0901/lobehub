@@ -33,6 +33,17 @@ const memoryClient = {
     hashes.get(key)!.set(field, value);
     return 1;
   }),
+  pipeline: vi.fn(() => {
+    const keys: string[] = [];
+    const pipe = {
+      exec: async () => keys.map((key) => [null, Object.fromEntries(hashes.get(key) ?? [])]),
+      hgetall: (key: string) => {
+        keys.push(key);
+        return pipe;
+      },
+    };
+    return pipe;
+  }),
   mget: vi.fn(async (...keys: string[]) => keys.map((key) => strings.get(key)?.value ?? null)),
   set: vi.fn(async (key: string, value: string, options?: { ex?: number }) => {
     strings.set(key, { ex: options?.ex, value });

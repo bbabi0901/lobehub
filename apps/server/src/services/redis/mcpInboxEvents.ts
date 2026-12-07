@@ -146,12 +146,18 @@ export const mcpInboxEvents = {
       else stale.push(id);
     });
     if (stale.length > 0) await redis.hdel(indexKey, ...stale);
-    return Promise.all(
-      live.map(async (subscription) => ({
+    if (live.length === 0) return [];
+    // Every status in one round-trip, however many subscriptions the agent holds.
+    const pipeline = redis.pipeline();
+    for (const subscription of live) pipeline.hgetall(statusKey(subscription.id));
+    const statuses = (await pipeline.exec()) ?? [];
+    return live.map((subscription, i) => {
+      const [error, status] = statuses[i] ?? [];
+      return {
         ...subscription,
-        ...parseStatus(await redis.hgetall(statusKey(subscription.id))),
-      })),
-    );
+        ...(error ? {} : parseStatus(status as Record<string, string> | null)),
+      };
+    });
   },
 
   /**
