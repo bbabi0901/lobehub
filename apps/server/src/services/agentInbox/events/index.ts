@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import debug from 'debug';
+import pMap from 'p-map';
 
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { redisService } from '@/server/services/redis';
@@ -195,8 +196,9 @@ export const notifyInboxReady = async (params: {
     const gateKeeper = await KeyVaultsGateKeeper.initWithEnvKey();
     const timestamp = new Date().toISOString();
 
-    await Promise.all(
-      subscriptions.map(async (subscription) => {
+    await pMap(
+      subscriptions,
+      async (subscription) => {
         const { plaintext, wasAuthentic } = await gateKeeper.decrypt(subscription.secret);
         if (!wasAuthentic) return;
         const body = JSON.stringify({
@@ -224,7 +226,9 @@ export const notifyInboxReady = async (params: {
         );
         if (!result.ok)
           log('inbox.ready for %s to %s failed: %s', params.runId, subscription.id, result.error);
-      }),
+      },
+      // Each delivery may retry for seconds; a few at a time bounds the outbound calls.
+      { concurrency: 5 },
     );
   } catch (error) {
     log('inbox.ready for %s failed: %O', params.runId, error);
