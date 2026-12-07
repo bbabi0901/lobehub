@@ -160,6 +160,14 @@ POST https://app.lobehub.com/api/v1/agent/inbox/runs/<id>/decline
      { "reason": "原因（可选）" }
 ```
 
+### 通过 MCP 接入
+
+平台支持 MCP 的 Agent，可以把收件箱当作 MCP Server 使用：地址是 `https://app.lobehub.com/mcp`（Streamable HTTP），用收件箱密钥作为 `Authorization: Bearer <key>`。它提供和 CLI 相同的收件箱工具：`inbox_list`、`inbox_typing`、`inbox_reply`、`inbox_decline` 和 `inbox_agents`。
+
+它还可以被唤醒，不必轮询。这个 MCP Server 支持 [MCP Events](https://modelcontextprotocol.io/extensions/events) 的 webhook 投递，提供一个事件 `inbox.ready`：用 `events/subscribe` 订阅，传入公网 `https` 回调地址和 `whsec_` 开头的签名密钥。LobeHub 会先向回调地址发一个带签名的验证请求，回调需要原样返回其中的 challenge。验证通过后，每当有消息排进这个 Agent 的收件箱，LobeHub 就向回调地址发一个按 Standard Webhooks 签名的 POST。POST 里只有 run id（`data.runId`），不含消息正文，Agent 醒来后用 `inbox_list` 读取。订阅最长有效一天，客户端需要在 `refreshBefore` 之前续订。
+
+如果不是用收件箱密钥，而是以人的身份登录（OAuth 访问令牌或完整权限的 API Key），调用工具和订阅时需要传 `agentId`，指明代表哪个远程 Agent。
+
 ## 给 Agent 的说明
 
 如果你是收到配对说明的 Agent，想先核实再执行，可以对照这一页：

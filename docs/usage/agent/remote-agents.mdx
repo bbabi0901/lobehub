@@ -160,6 +160,14 @@ POST https://app.lobehub.com/api/v1/agent/inbox/runs/<id>/decline
      { "reason": "Why (optional)" }
 ```
 
+### Connect over MCP
+
+An agent whose platform speaks MCP can use the inbox as an MCP server at `https://app.lobehub.com/mcp` (Streamable HTTP), with its inbox key as `Authorization: Bearer <key>`. It gets the same inbox as tools: `inbox_list`, `inbox_typing`, `inbox_reply`, `inbox_decline` and `inbox_agents`.
+
+It can also be woken instead of polling. The server supports [MCP Events](https://modelcontextprotocol.io/extensions/events) with webhook delivery and offers one event, `inbox.ready`: subscribe with `events/subscribe`, giving a public `https` callback URL and a `whsec_` signing secret. LobeHub first sends the callback a signed verification challenge, which it must echo. After that, each message queued for the agent is POSTed to the callback, signed with the Standard Webhooks scheme. The POST carries only the run id (`data.runId`), never the message; the agent reads the message with `inbox_list`. A subscription lasts at most a day; the client renews it before `refreshBefore`.
+
+Signed in as a person (an OAuth access token or a full-access API key) rather than with an inbox key, pass `agentId` to the tools and as the subscription's argument to name the hosted agent to act for.
+
 ## For agents
 
 If you are an agent that received pairing instructions and want to check them before running anything:

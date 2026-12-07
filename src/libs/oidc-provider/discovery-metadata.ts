@@ -47,3 +47,22 @@ export const buildProtectedResourceMetadata = (origin: string, oidcEnabled: bool
 /** The `WWW-Authenticate` challenge a 401 from `/api/v1` carries (RFC 6750, RFC 9728 §5.1). */
 export const apiBearerChallenge = (origin: string) =>
   `Bearer realm="LobeHub API", resource_metadata="${protectedResourceMetadataUrl(origin)}"`;
+
+/**
+ * The MCP endpoint at `<origin>/mcp` is a protected resource of its own (the MCP authorization
+ * spec, RFC 9728): its metadata sits at the path-inserted well-known URL and names the same
+ * issuer, so an MCP client that gets a 401 can find where to sign in.
+ */
+export const MCP_PATH = '/mcp';
+
+export const MCP_PROTECTED_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${MCP_PATH}`;
+
+export const buildMcpProtectedResourceMetadata = (origin: string, oidcEnabled: boolean) => ({
+  ...buildProtectedResourceMetadata(origin, oidcEnabled),
+  resource: urlJoin(origin, MCP_PATH),
+  resource_name: 'LobeHub MCP',
+});
+
+/** The `WWW-Authenticate` challenge a 401 from `/mcp` carries. */
+export const mcpBearerChallenge = (origin: string) =>
+  `Bearer realm="LobeHub MCP", resource_metadata="${urlJoin(origin, MCP_PROTECTED_RESOURCE_METADATA_PATH)}"`;

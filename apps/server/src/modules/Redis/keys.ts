@@ -372,6 +372,21 @@ export const RedisKeys = {
      */
     linearOAuthState: (state: string): string => `linear_oauth_state:v1:${state}`,
     /**
+     * A hosted agent's index of its MCP Events webhook subscriptions (id → lease end).
+     * Full key: integrations:mcp_inbox_agent:v1:{agentId}
+     */
+    mcpInboxAgent: (agentId: string): string => `mcp_inbox_agent:v1:${agentId}`,
+    /**
+     * One MCP Events webhook subscription on a hosted agent's inbox, for its lease.
+     * Full key: integrations:mcp_inbox_subscription:v1:{subscriptionId}
+     */
+    mcpInboxSubscription: (id: string): string => `mcp_inbox_subscription:v1:${id}`,
+    /**
+     * A callback URL that answered the MCP Events verification challenge for its owner.
+     * Full key: integrations:mcp_inbox_verified:v1:{sha256(userId, url)}
+     */
+    mcpInboxVerified: (digest: string): string => `mcp_inbox_verified:v1:${digest}`,
+    /**
      * What a public post on X said when it was last read, or that it was unavailable.
      * Full key: integrations:tweet:v1:{tweetId}
      */

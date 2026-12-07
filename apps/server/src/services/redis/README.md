@@ -30,6 +30,10 @@ callers do not choose a provider, prefix, key, SET options or claim lifetime.
   `Idempotency-Key` records — a five minute in-flight claim, then the first response for 24 hours,
   per user and hashed key. Every method returns `undefined` without Redis; the REST layer then
   admits the request (fail open).
+- `mcpInboxEvents`: MCP Events webhook subscriptions on a hosted agent's inbox (`/mcp`) — each
+  stored for its lease (at most a day, refreshed by the client) with a per-agent index, plus a
+  30-day marker per owner and callback URL that passed the verification challenge. Reads answer
+  empty without Redis and `save` throws; `events/subscribe` then answers `Unsupported`.
 - `linear`: single-use OAuth state for "Connect Linear" (ten minutes, deleted on first read).
 - `managedCredentialCommand`: a command and its credential reference (never the resolved env),
   bound to one device and principal for at most 60 seconds. Atomic `GETDEL` requires Redis 6.2+;

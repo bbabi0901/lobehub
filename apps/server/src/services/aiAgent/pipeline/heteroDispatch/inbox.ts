@@ -7,6 +7,8 @@ import {
   EXTERNAL_INBOX_METADATA_KEY,
   type ExternalInboxEntry,
 } from '@/server/services/agentInbox/entry';
+import { notifyInboxReady } from '@/server/services/agentInbox/events';
+import { afterUnscoped } from '@/server/utils/scheduleAfterResponse';
 
 import type { HeteroDispatchDeps, HeteroRun } from './types';
 import { failHeteroDispatch } from './utils';
@@ -77,6 +79,12 @@ export const queueToExternalInbox = async (
       { error: 'Agent inbox unavailable', message: 'Hosted external agent queue failed' },
     );
   }
+
+  // Wake whoever subscribed to this inbox over MCP Events (`/mcp`), after the response. Unscoped:
+  // its retries take seconds and must not hold a step's settlement flush.
+  afterUnscoped(() =>
+    notifyInboxReady({ agentId, channel: !!channel, queuedAt: entry.queuedAt, runId: operationId }),
+  );
 
   return undefined;
 };
